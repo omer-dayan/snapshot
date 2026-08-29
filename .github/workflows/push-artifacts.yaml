@@ -118,6 +118,7 @@ jobs:
       - name: Build and push operator image
         run: |
           make docker-build-operator \
+            REGISTRY="ghcr.io/${{ github.repository_owner }}/snapshot" \
             TAGS="${{ needs.version.outputs.tags }}" \
             DOCKER_BUILD_ARGS="--push \
               --cache-from=type=gha,scope=operator \
@@ -154,6 +155,7 @@ jobs:
         timeout-minutes: 45
         run: |
           make docker-build-agent \
+            REGISTRY="ghcr.io/${{ github.repository_owner }}/snapshot" \
             TAGS="${{ needs.version.outputs.tags }}" \
             DOCKER_BUILD_ARGS="--platform=linux/amd64 \
               --push \
@@ -196,4 +198,4 @@ jobs:
           helm package ./charts/snapshot \
             --version "${VERSION#v}" \
             --app-version "${VERSION}"
-          helm push "./snapshot-${VERSION#v}.tgz" oci://ghcr.io/ai-dynamo/snapshot
+          helm push "./snapshot-${VERSION#v}.tgz" "oci://ghcr.io/${{ github.repository_owner }}/snapshot"
