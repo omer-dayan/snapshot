@@ -15,6 +15,10 @@
 # Optional targets for CI:
 #   docker build --target linter --build-context api=../api .   # Run linting
 #   docker build --target tester --build-context api=../api .   # Run tests
+#
+# The `agent` target ships unstripped with a headless Delve listening on
+# :2345 (see the `agent` stage below) so it can always be attached to
+# in-cluster with `kubectl port-forward` + `dlv connect`.
 
 # =============================================================================
 # Build Arguments
@@ -81,7 +85,13 @@ FROM go-base AS builder
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64
 
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -ldflags="-w -s" -o /snapshot-agent ./cmd/agent
+RUN go install github.com/go-delve/delve/cmd/dlv@latest
+
+# snapshot-agent is built unstripped with optimizations/inlining disabled
+# (-N -l) so Delve can always set breakpoints and read variables in-cluster;
+# nsrestore is not attached to, so it stays stripped for a smaller bundle.
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+    go build -gcflags="all=-N -l" -o /snapshot-agent ./cmd/agent
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -ldflags="-w -s" -o /nsrestore ./cmd/nsrestore
 
 # Corresponding source for the Go modules compiled into the binaries above.
@@ -234,6 +244,7 @@ RUN chmod +x /usr/local/sbin/cuda-checkpoint /usr/local/bin/cuda-checkpoint-help
 
 # Copy the built binaries
 COPY --from=builder /snapshot-agent /usr/local/bin/snapshot-agent
+COPY --from=builder /go/bin/dlv /usr/local/bin/dlv
 
 # Assemble the injection bundle: bind-mounted read-only into the placeholder's
 # mount namespace at /tmp/snapshot-binaries during restore (internal/nsmount).
@@ -308,7 +319,16 @@ RUN mkdir -p /checkpoints /var/run/snapshot
 
 USER root
 
-ENTRYPOINT ["/usr/local/bin/snapshot-agent"]
+# Runs under headless Delve on :2345 so any deployed agent can be attached to
+# with `kubectl port-forward` + `dlv connect` — no separate debug image.
+# `--continue` starts the agent immediately so it keeps reconciling while no
+# debugger is attached; drop it if you need to break on startup/main().
+# Deliberately ends in "--": the daemonset's container `args` (--runtime,
+# --runtime-socket) are appended by Kubernetes after ENTRYPOINT and must land
+# after this separator to reach snapshot-agent instead of being parsed as dlv flags.
+ENTRYPOINT ["/usr/local/bin/dlv", "exec", "/usr/local/bin/snapshot-agent", \
+  "--headless", "--listen=:2345", "--api-version=2", \
+  "--accept-multiclient", "--continue", "--"]
 
 # =============================================================================
 # Stage: Placeholder - Runtime-compatible restore image (requires BASE_IMAGE arg)
